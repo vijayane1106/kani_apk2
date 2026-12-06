@@ -33,15 +33,49 @@ jobs:
           PACKAGE_ID: "com.offline.calculator"
         run: |
           mkdir -p www
-          find . -maxdepth 1 -mindepth 1 ! -name '.github' ! -name '.git' ! -name 'www' ! -name 'node_modules' ! -name 'android' ! -name 'package.json' ! -name 'package-lock.json' ! -name 'capacitor.config.*' -exec cp -r {} www/ \;
-          if [ ! -f package.json ]; then
+          if [ -f "package.json" ]; then
+            echo "Detected package.json (React/Vite/TypeScript project). Configuring relative paths..."
+            node -e '
+              const fs = require("fs");
+              const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+              pkg.homepage = "./";
+              fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2));
+              for (const cfg of ["vite.config.ts", "vite.config.js", "vite.config.mjs", "vite.config.mts"]) {
+                if (fs.existsSync(cfg)) {
+                  let text = fs.readFileSync(cfg, "utf8");
+                  if (/\bbase\s*:/.test(text)) {
+                    text = text.replace(/\bbase\s*:\s*['"][^'"]*['"]/g, "base: './'");
+                  } else if (text.includes("defineConfig({")) {
+                    text = text.replace("defineConfig({", "defineConfig({\n  base: './',");
+                  } else if (text.includes("export default {")) {
+                    text = text.replace("export default {", "export default {\n  base: './',");
+                  }
+                  fs.writeFileSync(cfg, text);
+                }
+              }
+            '
+            npm install --legacy-peer-deps || npm install
+            npm run build
+            if [ -d "dist" ]; then
+              cp -r dist/. www/
+            elif [ -d "build" ]; then
+              cp -r build/. www/
+            fi
+            if [ -f "www/index.html" ]; then
+              node -e 'const fs=require("fs");let h=fs.readFileSync("www/index.html","utf8");h=h.replace(new RegExp("(src|href)=\x22/(?!/)","g"),"$1=\x22./").replace(new RegExp("(src|href)=\x27/(?!/)","g"),"$1=\x27./");fs.writeFileSync("www/index.html",h);'
+            fi
+          else
+            echo "Detected plain HTML/CSS/JS project. Copying static assets into www/..."
+            find . -maxdepth 1 -mindepth 1 ! -name '.github' ! -name '.git' ! -name 'www' ! -name 'node_modules' ! -name 'android' ! -name 'icon.png' ! -name 'package.json' ! -name 'package-lock.json' ! -name 'capacitor.config.*' -exec cp -r {} www/ \;
             npm init -y
           fi
+
           npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
           rm -f capacitor.config.json capacitor.config.ts
           npx cap init "$APP_NAME" "$PACKAGE_ID" --web-dir=www
           rm -rf android
           npx cap add android
+
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           if [ -f "$MANIFEST" ]; then
             if ! grep -q "android.permission.INTERNET" "$MANIFEST"; then
@@ -51,6 +85,18 @@ jobs:
               sed -i 's|<application |<application android:usesCleartextTraffic="true" |' "$MANIFEST"
             fi
           fi
+
+          if [ -f "icon.png" ]; then
+            echo "Applying custom 512x512 icon.png to Android launcher mipmap folders..."
+            rm -rf android/app/src/main/res/mipmap-anydpi-v26
+            for dir in android/app/src/main/res/mipmap-*; do
+              if [ -d "$dir" ]; then
+                cp -f icon.png "$dir/ic_launcher.png"
+                cp -f icon.png "$dir/ic_launcher_round.png"
+              fi
+            done
+          fi
+
           npx cap sync android
 
       - name: 4. Compile & Sign Installable APK (assembleDebug)

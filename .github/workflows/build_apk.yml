@@ -1,0 +1,71 @@
+name: Build Signed Android APK (Capacitor)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build_apk:
+    name: Build & Sign My Calculator APK
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: 1. Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: 2. Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: 3. Prepare Capacitor Android Project
+        env:
+          APP_NAME: "My Calculator"
+          PACKAGE_ID: "com.offline.calculator"
+        run: |
+          mkdir -p www
+          find . -maxdepth 1 -mindepth 1 ! -name '.github' ! -name '.git' ! -name 'www' ! -name 'node_modules' ! -name 'android' ! -name 'package.json' ! -name 'package-lock.json' ! -name 'capacitor.config.*' -exec cp -r {} www/ \;
+          if [ ! -f package.json ]; then
+            npm init -y
+          fi
+          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          rm -f capacitor.config.json capacitor.config.ts
+          npx cap init "$APP_NAME" "$PACKAGE_ID" --web-dir=www
+          rm -rf android
+          npx cap add android
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if [ -f "$MANIFEST" ]; then
+            if ! grep -q "android.permission.INTERNET" "$MANIFEST"; then
+              sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n    <application|' "$MANIFEST"
+            fi
+            if ! grep -q "usesCleartextTraffic" "$MANIFEST"; then
+              sed -i 's|<application |<application android:usesCleartextTraffic="true" |' "$MANIFEST"
+            fi
+          fi
+          npx cap sync android
+
+      - name: 4. Compile & Sign Installable APK (assembleDebug)
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+          ls -lh app/build/outputs/apk/debug/app-debug.apk
+
+      - name: 5. Upload Installable APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: installable-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 7
